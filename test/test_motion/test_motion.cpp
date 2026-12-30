@@ -3,6 +3,7 @@
 #include <cmath>
 #include <cstdio>
 #include <vector>
+#include "motion/movelog.h"
 #include "motion/pathplanner.h"
 #include "motion/ramp.h"
 #include "motion/stepqueue.h"
@@ -172,6 +173,107 @@ static void test_queue_limits() {
     TEST_ASSERT_FALSE(planner.add(1000, 0, VMAX));
 }
 
+// Stops at random moments and carries on the way Runner does: from where the pen stopped, with the first
+// command of the file that isn't finished. The drawing must come out the same.
+static void test_pausing_draws_the_same() {
+    unsigned seed = 3;
+    auto rnd = [&]() { seed = seed * 1103515245 + 12345; return ((seed >> 16) & 0x7fff) / 32768.0; };
+    static PathPlanner planner;
+    static MoveLog log;
+    int pauses = 0, pausesOnTheWay = 0;
+    for (int n = 0; n < 120; n++) {
+        const double scale = pow(10, rnd() * 4 - 1.5), v = 5 + rnd() * 55, a = 50 + rnd() * 950;
+        std::vector<P> path{{500, 500}};
+        std::vector<double> lengthAt{0};
+        for (int i = 0; i < 150; i++) {
+            // Some commands lead nowhere
+            const double s = rnd() < 0.05 ? 0 : scale;
+            path.push_back({path.back().x + (rnd() - .5) * s, path.back().y + (rnd() - .5) * s});
+            lengthAt.push_back(lengthAt.back() + hypot(path[i + 1].x - path[i].x, path[i + 1].y - path[i].y));
+        }
+        planner.setLimits(a, 1 + rnd() * 4);
+        planner.reset(path[0].x, path[0].y);
+        log.clear();
+        size_t next = 1;
+        double queued = 0, speed = 0, time = 0, drawn = 0;
+        double nextPause = rnd() * lengthAt.back() / v / 5;
+        P end = path[0], last = path[0];
+        const double lookahead = v * v / (2 * a) + v * 0.5;
+        auto step = [&]() {
+            planner.advance(DT);
+            time += DT;
+            TEST_ASSERT_TRUE_MESSAGE(fabs(planner.getSpeed() - speed) <= a * DT + 2e-3, "brakes too hard");
+            speed = planner.getSpeed();
+            const P p{planner.getX(), planner.getY()};
+            drawn += hypot(p.x - last.x, p.y - last.y);
+            // On the path between the commands around it
+            double off = 1e9;
+            for (size_t i = next > 260 ? next - 260 : 1; i < path.size() && i <= next + 1; i++) {
+                off = fmin(off, distanceToSegment(p, path[i - 1], path[i]));
+            }
+            TEST_ASSERT_TRUE_MESSAGE(off < 2e-3, "leaves the path");
+            last = p;
+        };
+        while (next < path.size() || !planner.isFinished()) {
+            while (next < path.size() && !planner.isFull() && planner.getRemaining() < lookahead) {
+                planner.add(path[next].x, path[next].y, v);
+                queued += hypot(path[next].x - end.x, path[next].y - end.y);
+                end = path[next];
+                log.add(uint32_t(next), queued);
+                next++;
+            }
+            step();
+            if (time < nextPause) continue;
+
+            pauses++;
+            if (speed > 0) pausesOnTheWay++;
+            const double most = speed * speed / (2 * a);
+            const P from = last;
+            queued -= planner.stopEarly();
+            end = {planner.getEndX(), planner.getEndY()};
+            TEST_ASSERT_TRUE(planner.getRemaining() <= most + 1e-6);
+            uint32_t offset;
+            if (log.findUnfinished(queued, offset)) next = offset;
+            const double began = time;
+            while (!planner.isFinished()) step();
+            TEST_ASSERT_TRUE_MESSAGE(time - began <= v / a + 3 * DT, "takes too long to stop");
+            TEST_ASSERT_TRUE(hypot(last.x - from.x, last.y - from.y) <= most + 1e-3);
+            TEST_ASSERT_DOUBLE_WITHIN(1e-6, 0, hypot(last.x - end.x, last.y - end.y));
+            // Every command before next is finished, and next itself isn't
+            TEST_ASSERT_TRUE_MESSAGE(lengthAt[next - 1] <= queued + 0.02, "skips a part");
+            TEST_ASSERT_TRUE_MESSAGE(next == path.size() || lengthAt[next] >= queued - 0.02, "draws a part twice");
+            planner.reset(end.x, end.y);
+            log.clear();
+            speed = 0;
+            nextPause = time + rnd() * lengthAt.back() / v / 5;
+        }
+        TEST_ASSERT_DOUBLE_WITHIN(1e-3, 0, hypot(last.x - path.back().x, last.y - path.back().y));
+        // Corners are cut a little between two slices, so what was drawn is shorter by that
+        TEST_ASSERT_TRUE_MESSAGE(drawn <= lengthAt.back() * 1.001 + 0.05, "draws too much");
+    }
+    TEST_ASSERT_TRUE(pauses > 300);
+    TEST_ASSERT_TRUE(pausesOnTheWay > 250);
+}
+
+static void test_move_log_keeps_the_latest() {
+    static MoveLog log;
+    log.clear();
+    uint32_t offset = 0;
+    TEST_ASSERT_FALSE(log.findUnfinished(0, offset));
+    const int n = 3 * PathPlanner::CAPACITY + 7;
+    for (int i = 1; i <= n; i++) {
+        log.add(10 * i, i);
+        log.add(10 * i + 5, i);     // leads nowhere
+    }
+    TEST_ASSERT_FALSE(log.findUnfinished(n, offset));
+    for (int i = n - PathPlanner::CAPACITY; i < n; i++) {
+        TEST_ASSERT_TRUE(log.findUnfinished(i, offset));
+        TEST_ASSERT_EQUAL_UINT32(10 * (i + 1), offset);
+        TEST_ASSERT_TRUE(log.findUnfinished(i + 0.5, offset));
+        TEST_ASSERT_EQUAL_UINT32(10 * (i + 1), offset);
+    }
+}
+
 static void test_settings_are_clamped() {
     MotionSettings s;
     s.drawSpeed = 5; s.cornerSpeed = 20; s.travelSpeed = 1e9; s.acceleration = NAN;
@@ -243,6 +345,8 @@ int main() {
     RUN_TEST(test_random_paths);
     RUN_TEST(test_running_dry_and_speed_changes);
     RUN_TEST(test_queue_limits);
+    RUN_TEST(test_pausing_draws_the_same);
+    RUN_TEST(test_move_log_keeps_the_latest);
     RUN_TEST(test_settings_are_clamped);
     RUN_TEST(test_steps_are_exact_and_even);
     RUN_TEST(test_tilt_balances_torques);

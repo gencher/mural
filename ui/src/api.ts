@@ -112,8 +112,10 @@ function stepMockPenSwap(): boolean {
 /** Runs a fake drawing / marking job, then returns to the workspace like the firmware does */
 function startMockJob(job: 'draw' | 'mark', layer?: string, interval?: PenSwapInterval, from = 0) {
   const penSwap = interval && { ...interval, status: 'none' as const, elapsed: 0 }
-  _mockState = { ..._mockState, phase: 'Drawing', busy: true, job, progress: from, penSwap, ...(job === 'draw' ? { interrupted: undefined } : {}) }
+  _mockState = { ..._mockState, phase: 'Drawing', busy: true, job, progress: from, penSwap, ...(job === 'draw' ? { interrupted: undefined, pause: 'none' as const } : {}) }
   const iv = setInterval(() => {
+    if (_mockState.pause === 'pausing') _mockState = { ..._mockState, pause: 'paused' }
+    if (_mockState.pause === 'paused') return
     if (stepMockPenSwap()) return
     const progress = Math.min(100, (_mockState.progress ?? 0) + (job === 'draw' ? 10 : 50))
     _mockState = { ..._mockState, progress }
@@ -128,7 +130,7 @@ function startMockJob(job: 'draw' | 'mark', layer?: string, interval?: PenSwapIn
         // The marker has to be swapped after every layer
         _mockState = { ..._mockState, penReady: false, penDistance: -1 }
       }
-      _mockState = { ..._mockState, phase: 'Workspace', busy: false, job: 'none', progress: 0, penSwap: undefined }
+      _mockState = { ..._mockState, phase: 'Workspace', busy: false, job: 'none', progress: 0, penSwap: undefined, pause: undefined }
     }
   }, 1000)
 }
@@ -154,6 +156,12 @@ function mockPost(url: string, body: Record<string, unknown>): Promise<unknown> 
       return mockDelay(_mockState)
     case '/swapPen':
       _mockState = { ...s, penSwap: { ...s.penSwap!, status: 'due' } }
+      return mockDelay(_mockState)
+    case '/pauseDrawing':
+      _mockState = { ...s, pause: 'pausing' }
+      return mockDelay(_mockState)
+    case '/continueDrawing':
+      _mockState = { ...s, pause: 'none' }
       return mockDelay(_mockState)
     case '/keepPen':
       _mockState = { ...s, phase: 'Drawing', penSwap: { ...s.penSwap!, status: 'returning' } }
@@ -366,6 +374,12 @@ export const run = (
     ...(penSwap.mode !== 'off' ? { penSwapEvery: String(penSwap.every) } : {}),
     ...(layer ? { layer } : {}),
   })
+
+/** Stops the drawing where it is and lifts the pen, until continueDrawing() */
+export const pauseDrawing = (): Promise<BackendState> => post('/pauseDrawing')
+
+/** Carries on with a paused drawing */
+export const continueDrawing = (): Promise<BackendState> => post('/continueDrawing')
 
 /** Carries on with the drawing that was interrupted by a power loss, with the settings it had. Needs the bot
  *  homed, the pen calibrated and the interrupted drawing's area in use. */

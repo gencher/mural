@@ -57,6 +57,8 @@ export interface BackendState {
   job?: 'draw' | 'mark' | 'none'
   /** Drawing progress, 0-100 */
   progress?: number
+  /** Only while a drawing is running. pausing: Mural is coming to a stop. */
+  pause?: 'none' | 'pausing' | 'paused'
   /** Only while a drawing is running */
   penSwap?: PenSwapState
   /** Commands have been uploaded since the last restart */

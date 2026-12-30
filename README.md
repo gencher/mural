@@ -20,6 +20,10 @@ Here's how the image is prepared and drawn:
 
 ![image_positioning](/images/doc/muralbot_image_positioning.svg)
 
+## Pausing a Drawing
+
+The Pause button stops Mural where it is, even in the middle of a line, and lifts the pen. Continue drawing lowers it again and carries on from the same spot. A paused drawing can also be resumed after Mural was switched off, see below.
+
 ## Resuming After a Power Loss
 
 While Mural draws, it saves a checkpoint to the SD card (`/resume/checkpoint`) about every 10 seconds: where it is in the commands file, the drawing area and the settings. If it loses power, the UI offers to resume the drawing the next time it starts. Mural then has to retract its belts, home and calibrate the pen as usual, and carries on in the same drawing area. The hangers mustn't have moved in the meantime.

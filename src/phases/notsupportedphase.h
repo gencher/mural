@@ -21,6 +21,8 @@ class NotSupportedPhase : public Phase {
     void cancelSetup(AsyncWebServerRequest *request);
     void markCorners(AsyncWebServerRequest *request);
     void swapPen(AsyncWebServerRequest *request);
+    void pauseDrawing(AsyncWebServerRequest *request);
+    void continueDrawing(AsyncWebServerRequest *request);
     void keepPen(AsyncWebServerRequest *request);
     const char* getName();
     void loopPhase();

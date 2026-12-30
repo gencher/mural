@@ -79,6 +79,48 @@ bool PathPlanner::add(double x, double y, double maxSpeed) {
     return true;
 }
 
+double PathPlanner::stopEarly() {
+    if (count == 0) {
+        return 0;
+    }
+    // It's always possible to stop within this distance, whatever corners are on the way: they are
+    // taken slowly enough to stop at the end of the path, which is farther away
+    double distance = speed * speed / (2 * acceleration);
+    remaining = 0;
+    int last = 0;
+    double length = moveRemaining;
+    while (last < count - 1 && distance > length) {
+        distance -= length;
+        remaining += length;
+        length = at(++last).length;
+    }
+    const double cut = fmax(0, length - distance);
+    remaining += length - cut;
+    double forgotten = cut;
+    for (int i = last + 1; i < count; i++) {
+        forgotten += at(i).length;
+    }
+
+    Move &move = at(last);
+    move.x = endX = move.x - move.directionX * cut;
+    move.y = endY = move.y - move.directionY * cut;
+    move.length = float(move.length - cut);
+    if (last == 0) {
+        moveRemaining -= cut;
+    }
+    count = last + 1;
+    double exitSpeed = 0;
+    for (int i = last; i > 0; i--) {
+        Move &m = at(i);
+        m.entrySpeed = fminf(m.junctionSpeed, float(sqrt(exitSpeed * exitSpeed + 2 * acceleration * m.length)));
+        exitSpeed = m.entrySpeed;
+    }
+    if (speed == 0) {
+        reset(endX, endY);
+    }
+    return forgotten;
+}
+
 void PathPlanner::advance(double dt) {
     while (dt > 0 && count > 0) {
         const Move &move = at(0);

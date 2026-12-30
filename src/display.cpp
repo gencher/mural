@@ -82,6 +82,11 @@ void Display::showPenSwap() {
     drawLines(lines, 2);
 }
 
+void Display::showPaused() {
+    String lines[] = {"Paused", hotspotMode ? "http://" + ip : String("http://mural.local")};
+    drawLines(lines, 2);
+}
+
 void Display::showNoCard() {
     String lines[] = {"NO CARD"};
     drawLines(lines, 1);

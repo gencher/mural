@@ -9,6 +9,7 @@
 #include "display.h"
 #include "SD.h"
 #include "checkpoint.h"
+#include "motion/movelog.h"
 
 // A rectangle in drawing-area coordinates [mm].
 struct MarkRect {
@@ -33,6 +34,8 @@ class Runner {
     // there until resumeAfterPenSwap(), then returns to where it stopped and carries on.
     // SwapDue: waiting for the pen to be lifted, or for the current move to end if requested.
     enum PenSwapStatus {SwapNone, SwapDue, SwapMoving, SwapWaiting, SwapReturning};
+    // A pause stops the drawing where it is, even in the middle of a line, and lifts the pen.
+    enum PauseStatus {NotPaused, Pausing, Paused};
     enum JobType {None, Drawing, Marking};
     // Where the bot goes once a drawing is done. Except for Home, these are the corners and
     // edge midpoints of the drawing area, in reading order.
@@ -51,6 +54,9 @@ class Runner {
     Task* getNextFileTask();
     void finish();
     Task* currentTask;      // NULL between two tasks
+    bool isFileTask = false;        // Whether currentTask came from the file...
+    uint32_t taskOffset = 0;        // ...and where it is there
+    MoveLog moveLog;                // Moves from the file
     bool taskStarted = false;
     bool stopped;
     JobType job = None;
@@ -89,6 +95,13 @@ class Runner {
     // Starts a swap if one is due and Mural may stop here. Called between two tasks.
     void updatePenSwap();
     void resetPenSwap();
+    // Set by web requests, handled by run()
+    std::atomic<bool> pauseRequested{false};
+    std::atomic<PauseStatus> pauseStatus{NotPaused};
+    bool pausedPenDown = false;
+    unsigned long pausedAt = 0;         // millis()
+    // Pauses the drawing or carries on with it if requested. True while there's nothing else to do.
+    bool updatePause();
     // Queues the moves back to where the drawing stopped
     void queueReturn(Movement::Point position, bool penDown);
     // What the pen had already been through when a resumed drawing was interrupted
@@ -130,6 +143,12 @@ class Runner {
     // Carries on drawing once the pen is swapped. Safe to call from a web request.
     void resumeAfterPenSwap();
     bool isWaitingForPenSwap();
+    // Pauses the drawing until continueDrawing(). False if Mural isn't drawing or is swapping the pen,
+    // where it waits anyway. Safe to call from a web request.
+    bool requestPause();
+    void continueDrawing();
+    // Pausing or Paused only until continueDrawing() is called, even if it takes a moment to carry on.
+    PauseStatus getPauseStatus();
     PenSwapStatus getPenSwapStatus();
     PenSwapInterval getPenSwapInterval();
     // How much of the interval is used up, in its unit. 0 if swaps are off.

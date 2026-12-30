@@ -28,6 +28,19 @@ void DrawingPhase::swapPen(AsyncWebServerRequest *request) {
     manager->respondWithState(request);
 }
 
+void DrawingPhase::pauseDrawing(AsyncWebServerRequest *request) {
+    if (!runner->requestPause()) {
+        request->send(409, "text/plain", "The drawing can't be paused right now");
+        return;
+    }
+    manager->respondWithState(request);
+}
+
+void DrawingPhase::continueDrawing(AsyncWebServerRequest *request) {
+    runner->continueDrawing();
+    manager->respondWithState(request);
+}
+
 const char* DrawingPhase::getName() {
     return "Drawing";
 }

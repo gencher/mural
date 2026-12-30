@@ -18,12 +18,18 @@ class PathPlanner {
     bool add(double x, double y, double maxSpeed);
     // Moves the pen along the path for a time of dt [s]. Does nothing once the path is finished.
     void advance(double dt);
+    // Makes the pen stop as soon as its acceleration allows, wherever on the path that is, and forgets
+    // the path from there on. Returns the length of what was forgotten [mm].
+    double stopEarly();
 
     bool isFinished() const { return count == 0; }
     bool isFull() const { return count == CAPACITY; }
     double getX() const { return x; }
     double getY() const { return y; }
     double getSpeed() const { return speed; }
+    // Where the pen is going to stop.
+    double getEndX() const { return endX; }
+    double getEndY() const { return endY; }
     // Length of the path that is still to be covered [mm].
     double getRemaining() const { return remaining; }
 

@@ -89,7 +89,7 @@ private:
     // Path: draws the moves queued by queueMove()
     PathPlanner planner;
     bool expectingMoves = false;            // More moves are about to be queued.
-    double queuedLength = 0;                // Of all moves queued since boot [mm].
+    double queuedLength = 0;                // Of all moves queued since boot, without what stopEarly() dropped [mm].
 
     // Belts: both belts change their lengths in proportion, whatever that means for the pen. Also
     // comes before a path if the belts don't have the lengths they should at its start.
@@ -199,6 +199,9 @@ public:
     bool canQueueMove();
     // Tells that no more moves follow for now. True once the bot has stopped.
     bool settle();
+    // Stops as soon as possible without jerking, even in the middle of a line, and drops the rest of the
+    // path. Returns how long that was [mm]. settle() tells when the bot stands still. Main loop only.
+    double stopEarly();
     // Length of all moves queued since boot [mm], and how much of it the pen has covered for sure. The
     // latter lags behind a little while moving. Main loop only.
     double getQueuedLength();

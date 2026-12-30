@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { getState, setPenDistance, swapPen } from '../api'
+import { continueDrawing, getState, pauseDrawing, setPenDistance, swapPen } from '../api'
 import type { BackendState } from '../types'
 import { Card } from '../components/Card'
 import { ProgressBar } from '../components/ProgressBar'
@@ -15,13 +15,18 @@ interface Props {
 }
 
 const POLL_MS = 3000
+/** While Mural is coming to a stop, which takes about a second */
+const PAUSING_POLL_MS = 500
 
 /** Shown while Mural draws or marks corners; returns to the workspace when it's done. */
 export function DrawingScreen({ state, onState }: Props) {
   const [adjusting, setAdjusting] = useState(false)
+  const [pauseBusy, setPauseBusy] = useState(false)
+  const pause = state.pause ?? 'none'
+  const pollMs = pause === 'pausing' ? PAUSING_POLL_MS : POLL_MS
   // The hold button fires once, so a failed request needs a new one
   const [swapAttempt, setSwapAttempt] = useState(0)
-  // Changes whenever a pen adjustment or swap request starts or ends, to tell polls that overlapped with one
+  // Changes whenever a pen adjustment, swap or pause request starts or ends, to tell polls that overlapped with one
   const adjustments = useRef(0)
   const mounted = useRef(true)
 
@@ -42,16 +47,29 @@ export function DrawingScreen({ state, onState }: Props) {
       } catch {
         // Keep trying: the bot is busy and may answer slowly
       }
-      if (!cancelled) timer = setTimeout(poll, POLL_MS)
+      if (!cancelled) timer = setTimeout(poll, pollMs)
     }
-    timer = setTimeout(poll, POLL_MS)
+    timer = setTimeout(poll, pollMs)
     return () => {
       cancelled = true
       mounted.current = false
       clearTimeout(timer)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [pollMs])
+
+  async function handlePause(request: () => Promise<BackendState>, what: string) {
+    setPauseBusy(true)
+    adjustments.current++
+    try {
+      const s = await request()
+      if (mounted.current) onState(s)
+    } catch (err) {
+      if (mounted.current) showAlert(`Failed to ${what} the drawing: ${err instanceof Error ? err.message : err}`)
+    }
+    adjustments.current++
+    setPauseBusy(false)
+  }
 
   async function adjustPen(position: number) {
     setAdjusting(true)
@@ -100,8 +118,8 @@ export function DrawingScreen({ state, onState }: Props) {
   const penPosition = toPenPosition(state.penDistance ?? PEN_POSITION_MAX)
   return (
     <Card
-      title={marking ? 'Marking Corners' : 'Drawing'}
-      subtitle={marking ? 'Mural is marking the corners and will return home.' : nextSwap ? 'Mural will move to its park position for pen swaps and when the drawing is finished.' : 'Mural will move to its park position when the drawing is finished.'}
+      title={marking ? 'Marking Corners' : pause === 'paused' ? 'Paused' : 'Drawing'}
+      subtitle={marking ? 'Mural is marking the corners and will return home.' : pause === 'paused' ? "The pen is lifted and Mural stays where it is. Don't move it. If it's switched off now, it can resume the drawing later." : nextSwap ? 'Mural will move to its park position for pen swaps and when the drawing is finished.' : 'Mural will move to its park position when the drawing is finished.'}
     >
       {marking ? (
         <div className="flex justify-center py-4">
@@ -109,8 +127,26 @@ export function DrawingScreen({ state, onState }: Props) {
         </div>
       ) : (
         <>
-          <ProgressBar label="Progress" value={state.progress ?? 0} animated color="indigo" showValue />
-          {swap && (
+          <ProgressBar
+            label={pause === 'paused' ? 'Drawing paused' : 'Progress'}
+            value={state.progress ?? 0}
+            animated={pause !== 'paused'}
+            color="indigo"
+            showValue
+          />
+          {pause === 'none' ? (
+            // During a swap Mural waits anyway
+            swap?.status !== 'returning' && (
+              <Button variant="secondary" onClick={() => handlePause(pauseDrawing, 'pause')} disabled={pauseBusy}>
+                Pause
+              </Button>
+            )
+          ) : (
+            <Button onClick={() => handlePause(continueDrawing, 'continue')} disabled={pauseBusy || pause === 'pausing'}>
+              {pause === 'pausing' ? 'Pausing…' : 'Continue drawing'}
+            </Button>
+          )}
+          {swap && pause === 'none' && (
             <div className="space-y-2">
               {(nextSwap || swap.status !== 'none') && (
                 <div className="flex justify-between items-center gap-3">

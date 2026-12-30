@@ -518,6 +518,18 @@ bool Movement::settle() {
     return !moving;
 }
 
+double Movement::stopEarly() {
+    expectingMoves = false;
+    if (!moving || mode != Path) {
+        return 0;
+    }
+    const double dropped = planner.stopEarly();
+    X = planner.getEndX();
+    Y = planner.getEndY();
+    queuedLength -= dropped;
+    return dropped;
+}
+
 double Movement::getQueuedLength() {
     return queuedLength;
 }

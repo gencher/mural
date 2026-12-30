@@ -51,6 +51,9 @@ void Runner::initTaskProvider() {
     loggedClamp = false;
     startPosition = movement->getCoordinates();
     targetPosition = startPosition;
+    moveLog.clear();
+    pauseRequested = false;
+    pauseStatus = NotPaused;
     resetPenSwap();
 
     queue.clear();
@@ -240,6 +243,8 @@ void Runner::startMarks(MarkRect rect, double armLength) {
 }
 
 Task *Runner::getNextFileTask() {
+    isFileTask = true;
+    taskOffset = openedFile.position();
     auto line = openedFile.readStringUntil('\n');
     if (line.charAt(0) == 'p')
     {
@@ -263,6 +268,7 @@ Task *Runner::getNextFileTask() {
 
 Task *Runner::getNextTask()
 {
+    isFileTask = false;
     if (swapQueueIx < swapQueue.size()) {
         return swapQueue[swapQueueIx++];
     }
@@ -334,6 +340,10 @@ void Runner::run()
 
     updateCheckpoint();
 
+    if (updatePause()) {
+        return;
+    }
+
     if (swapStatus == SwapWaiting) {
         if (!resumeRequested || movement->isMoving()) {
             return;
@@ -352,8 +362,10 @@ void Runner::run()
         if (!movement->canQueueMove()) {
             return;
         }
-        // The last move of a swap is queued, but Mural may still be on its way to the park position
-        if (swapStatus == SwapMoving && swapQueueIx >= swapQueue.size() && !movement->settle()) {
+        // The last move of a swap is queued, but Mural may still be on its way to the park position or
+        // back. updatePause() relies on that being over before the drawing carries on.
+        if ((swapStatus == SwapMoving || swapStatus == SwapReturning) && swapQueueIx >= swapQueue.size() &&
+            !movement->settle()) {
             return;
         }
         updatePenSwap();
@@ -384,6 +396,9 @@ void Runner::run()
 
     if (currentTask->isDone())
     {
+        if (isFileTask && currentTask->name() == MovementTask::NAME) {
+            moveLog.add(taskOffset, movement->getQueuedLength());
+        }
         // Counted once a move is queued, slightly ahead of the pen
         if (job == Drawing && totalDistance > 0 && currentTask->name() == MovementTask::NAME) {
             auto distanceCovered = Movement::distanceBetweenPoints(startPosition, targetPosition);
@@ -405,6 +420,88 @@ void Runner::run()
         delete currentTask;
         currentTask = NULL;
     }
+}
+
+bool Runner::updatePause() {
+    switch (pauseStatus) {
+        case NotPaused: {
+            if (!pauseRequested) {
+                return false;
+            }
+            const PenSwapStatus swap = swapStatus;
+            // Too late if a swap has started since, or if there's only the way to the park position left
+            if (job != Drawing || (swap != SwapNone && swap != SwapDue) || queueIx > 0) {
+                pauseRequested = false;
+                return false;
+            }
+            // Everything Mural knows of the path is from the file, and drawn with the pen the way it is
+            pausedPenDown = pen->isDown();
+            const double dropped = movement->stopEarly();
+            // Back to the first command that isn't done: a move that is cut short or dropped, or else the
+            // one that was about to start
+            uint32_t offset;
+            const bool unfinished = moveLog.findUnfinished(movement->getQueuedLength(), offset);
+            if (unfinished || currentTask != NULL) {
+                openedFile.seek(unfinished ? offset : taskOffset);
+            }
+            delete currentTask;
+            currentTask = NULL;
+            moveLog.clear();
+            startPosition = targetPosition = movement->getTargetCoordinates();
+            distanceSoFar = max(0.0, distanceSoFar - dropped);
+            if (pausedPenDown) {
+                drawnSinceSwap = max(0.0f, drawnSinceSwap - float(dropped));
+            }
+            Serial.printf("Pausing at %.1f, %.1f\n", startPosition.x, startPosition.y);
+            if (openedFile.available()) {
+                // Mural may be switched off while it's paused
+                captureCheckpoint();
+            }
+            pauseStatus = Pausing;
+            return true;
+        }
+        case Pausing:
+            if (movement->settle()) {
+                pen->slowUp();
+                pausedAt = millis();
+                display->showPaused();
+                pauseStatus = Paused;
+            }
+            return true;
+        default:
+            if (pauseRequested) {
+                return true;
+            }
+            Serial.println("Carrying on");
+            if (pausedPenDown) {
+                pen->slowDown();
+            }
+            // The pen didn't draw in the meantime
+            swapTimerStart = swapTimerStart + (millis() - pausedAt);
+            display->showDrawing(getProgress());
+            pauseStatus = NotPaused;
+            return false;
+    }
+}
+
+bool Runner::requestPause() {
+    const PenSwapStatus swap = swapStatus;
+    if (stopped || job != Drawing || (swap != SwapNone && swap != SwapDue)) {
+        return false;
+    }
+    pauseRequested = true;
+    return true;
+}
+
+void Runner::continueDrawing() {
+    pauseRequested = false;
+}
+
+Runner::PauseStatus Runner::getPauseStatus() {
+    if (!pauseRequested) {
+        return NotPaused;
+    }
+    return pauseStatus == Paused ? Paused : Pausing;
 }
 
 bool Runner::isSwapIntervalOver() {
@@ -472,7 +569,7 @@ void Runner::updatePenSwap() {
 
 bool Runner::requestPenSwap() {
     const PenSwapStatus status = swapStatus;
-    if (stopped || job != Drawing || (status != SwapNone && status != SwapDue)) {
+    if (stopped || job != Drawing || (status != SwapNone && status != SwapDue) || pauseRequested) {
         return false;
     }
     swapRequested = true;

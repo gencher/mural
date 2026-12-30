@@ -59,6 +59,14 @@ void NotSupportedPhase::markCorners(AsyncWebServerRequest *request) {
     handleNotSupported(request);
 }
 
+void NotSupportedPhase::pauseDrawing(AsyncWebServerRequest *request) {
+    handleNotSupported(request);
+}
+
+void NotSupportedPhase::continueDrawing(AsyncWebServerRequest *request) {
+    handleNotSupported(request);
+}
+
 void NotSupportedPhase::swapPen(AsyncWebServerRequest *request) {
     handleNotSupported(request);
 }

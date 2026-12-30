@@ -128,6 +128,9 @@ void PhaseManager::respondWithState(AsyncWebServerRequest *request) {
     root["job"] = job == Runner::Drawing ? "draw" : job == Runner::Marking ? "mark" : "none";
     root["progress"] = runner->getProgress();
     if (job == Runner::Drawing) {
+        // In the order of Runner::PauseStatus
+        static const char *pauses[] = {"none", "pausing", "paused"};
+        root["pause"] = pauses[runner->getPauseStatus()];
         // In the order of Runner::PenSwapStatus and PenSwapInterval::Mode
         static const char *statuses[] = {"none", "due", "moving", "waiting", "returning"};
         static const char *modes[] = {"off", "distance", "time"};

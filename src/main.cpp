@@ -213,6 +213,13 @@ void setup()
     server.on("/swapPen", HTTP_POST, [](AsyncWebServerRequest *request)
               { phaseManager->getCurrentPhase()->swapPen(request); });
 
+    // Stops the drawing where it is with the pen lifted, until /continueDrawing
+    server.on("/pauseDrawing", HTTP_POST, [](AsyncWebServerRequest *request)
+              { phaseManager->getCurrentPhase()->pauseDrawing(request); });
+
+    server.on("/continueDrawing", HTTP_POST, [](AsyncWebServerRequest *request)
+              { phaseManager->getCurrentPhase()->continueDrawing(request); });
+
     server.on("/keepPen", HTTP_POST, [](AsyncWebServerRequest *request)
               { phaseManager->getCurrentPhase()->keepPen(request); });
 

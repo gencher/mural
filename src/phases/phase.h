@@ -19,6 +19,8 @@ class Phase {
     virtual void cancelSetup(AsyncWebServerRequest *request) = 0;
     virtual void markCorners(AsyncWebServerRequest *request) = 0;
     virtual void swapPen(AsyncWebServerRequest *request) = 0;
+    virtual void pauseDrawing(AsyncWebServerRequest *request) = 0;
+    virtual void continueDrawing(AsyncWebServerRequest *request) = 0;
     virtual void keepPen(AsyncWebServerRequest *request) = 0;
     virtual const char* getName() = 0;
     virtual void loopPhase() = 0;
