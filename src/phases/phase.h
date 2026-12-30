@@ -12,6 +12,7 @@ class Phase {
     virtual void setServo(AsyncWebServerRequest *request) = 0;
     virtual void setPenDistance(AsyncWebServerRequest *request) = 0;
     virtual void run(AsyncWebServerRequest *request) = 0;
+    virtual void resumeDrawing(AsyncWebServerRequest *request) = 0;
     virtual void doneWithPhase(AsyncWebServerRequest *request) = 0;
     virtual void estepsCalibration(AsyncWebServerRequest *request) = 0;
     virtual void beginSetup(AsyncWebServerRequest *request) = 0;

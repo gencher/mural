@@ -89,6 +89,7 @@ private:
     // Path: draws the moves queued by queueMove()
     PathPlanner planner;
     bool expectingMoves = false;            // More moves are about to be queued.
+    double queuedLength = 0;                // Of all moves queued since boot [mm].
 
     // Belts: both belts change their lengths in proportion, whatever that means for the pen. Also
     // comes before a path if the belts don't have the lengths they should at its start.
@@ -198,6 +199,12 @@ public:
     bool canQueueMove();
     // Tells that no more moves follow for now. True once the bot has stopped.
     bool settle();
+    // Length of all moves queued since boot [mm], and how much of it the pen has covered for sure. The
+    // latter lags behind a little while moving. Main loop only.
+    double getQueuedLength();
+    double getDrawnLength();
+    // True if the main loop can be kept busy for a moment without the motors running out of steps.
+    bool hasTimeToSpare();
     // Moves the pen in a straight line from standstill. Returns how long that takes [s].
     float beginLinearTravel(double x, double y);
     // Logs how well the main loop kept up since the last call.

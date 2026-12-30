@@ -20,6 +20,12 @@ Here's how the image is prepared and drawn:
 
 ![image_positioning](/images/doc/muralbot_image_positioning.svg)
 
+## Resuming After a Power Loss
+
+While Mural draws, it saves a checkpoint to the SD card (`/resume/checkpoint`) about every 10 seconds: where it is in the commands file, the drawing area and the settings. If it loses power, the UI offers to resume the drawing the next time it starts. Mural then has to retract its belts, home and calibrate the pen as usual, and carries on in the same drawing area. The hangers mustn't have moved in the meantime.
+
+A checkpoint is only saved once the pen has really drawn everything before it, so resuming draws the last few lines twice rather than leaving a gap.
+
 ## Mural's Kinematic Model
 
 Please find the kinematic model [here](KinematicModel.md).

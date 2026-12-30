@@ -1,10 +1,11 @@
 import { useEffect, useState } from 'react'
 import { listDrawingAreas, deleteDrawingArea, setDrawingArea } from '../api'
-import type { BackendState, DrawingArea } from '../types'
+import type { BackendState, DrawingArea, InterruptedDrawing } from '../types'
 import { describeArea } from '../drawingArea'
 import { showErrorAlert } from '../components/AlertModal'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
+import { InterruptedCard } from '../components/InterruptedCard'
 import { ToolsModal } from '../components/ToolsModal'
 
 interface Props {
@@ -15,9 +16,22 @@ interface Props {
   beforeUse?: (area: DrawingArea) => Promise<boolean>
   /** Shown when opened from the workspace: leaves without changing the area */
   onBack?: () => void
+  /** Offered first: it brings its own area along */
+  interrupted?: InterruptedDrawing
+  onResume?: () => void
+  onDiscardInterrupted?: () => void
 }
 
-export function SelectDrawingAreaScreen({ onDone, onCreate, onEdit, beforeUse, onBack }: Props) {
+export function SelectDrawingAreaScreen({
+  onDone,
+  onCreate,
+  onEdit,
+  beforeUse,
+  onBack,
+  interrupted,
+  onResume,
+  onDiscardInterrupted,
+}: Props) {
   const [areas, setAreas] = useState<DrawingArea[] | null>(null)
   const [busy, setBusy] = useState(false)
   const [confirmDelete, setConfirmDelete] = useState<string | null>(null)
@@ -73,6 +87,10 @@ export function SelectDrawingAreaScreen({ onDone, onCreate, onEdit, beforeUse, o
       )}
 
       <Card title="Drawing Area" subtitle="Choose where on the wall Mural is allowed to draw">
+        {interrupted && onResume && onDiscardInterrupted && (
+          <InterruptedCard interrupted={interrupted} onResume={onResume} onDiscard={onDiscardInterrupted} />
+        )}
+
         {areas === null ? (
           <div className="flex justify-center py-4">
             <div className="w-8 h-8 border-2 border-gray-600 border-t-cyan-500 rounded-full animate-spin" />

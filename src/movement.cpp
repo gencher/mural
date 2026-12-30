@@ -19,6 +19,8 @@ namespace {
     constexpr uint32_t SLICES_RUNNING_LOW = 16;
     // Jogging has to stop soon after the button is released
     constexpr uint32_t JOG_SLICES = 5;
+    // With this much buffered there's time for something slow, like writing to the SD card [slices]
+    constexpr uint32_t SLICES_TO_SPARE = 56;
     // Slices worked out per call at most, so the main loop gets to do other things
     constexpr int SLICES_PER_CALL = 8;
 }
@@ -503,6 +505,7 @@ void Movement::queueMove(const double x, const double y, const bool drawing) {
         mode = Path;
     }
     planner.add(x, y, drawing ? motion.drawSpeed : motion.travelSpeed);
+    queuedLength += distanceBetweenPoints(Point(X, Y), Point(x, y));
     // Only record the target once it has been validated, so a rejected move leaves the position intact
     X = x;
     Y = y;
@@ -513,6 +516,24 @@ void Movement::queueMove(const double x, const double y, const bool drawing) {
 bool Movement::settle() {
     expectingMoves = false;
     return !moving;
+}
+
+double Movement::getQueuedLength() {
+    return queuedLength;
+}
+
+double Movement::getDrawnLength() {
+    if (!moving) {
+        return queuedLength;
+    }
+    // The planner is ahead of the motors by what's buffered, plus the slice they're working on
+    const double fastest = std::max(motion.drawSpeed, motion.travelSpeed);
+    const double buffered = (StepGenerator::size() + 1) * StepQueue::SLICE_SECONDS * fastest;
+    return queuedLength - planner.getRemaining() - buffered;
+}
+
+bool Movement::hasTimeToSpare() {
+    return !moving || StepGenerator::size() >= SLICES_TO_SPARE;
 }
 
 float Movement::beginLinearTravel(const double x, const double y)

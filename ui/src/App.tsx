@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef } from 'react'
-import { getState, enableMockMode, beginSetup, markCorners, setDrawingArea, resumeRun, downloadRunSource } from './api'
+import { getState, enableMockMode, beginSetup, markCorners, setDrawingArea, resumeRun, downloadRunSource, resumeDrawing, discardInterrupted } from './api'
 import { showAlert, showConfirm, showErrorAlert } from './components/AlertModal'
 import { showHoldConfirm } from './components/HoldConfirmModal'
 import type { AcceptedDrawing, BackendState, BotAction, DrawingArea, UiPhase } from './types'
@@ -7,7 +7,7 @@ import { refitSvg, type SvgState } from './svgControl'
 import { refitRaster, type RasterImageState } from './rasterControl'
 import type { RendererDefinition } from './renderers/index'
 import { getRenderersByInputType } from './renderers/index'
-import { getActiveArea } from './drawingArea'
+import { getActiveArea, getInterruptedArea } from './drawingArea'
 import { confirmAbandonRun, describeRunProgress, findRenderer, getRunSource, isRunLocked, nextLayer, restoreRunInput } from './run'
 
 import { LoadingScreen } from './screens/LoadingScreen'
@@ -33,13 +33,14 @@ const PEN_ONLY_KEY = 'muralSetupPenOnly'
 
 function loadPending(): BotAction | null {
   const v = sessionStorage.getItem(PENDING_KEY)
-  return v === 'markArea' || v === 'markDrawing' || v === 'draw' ? v : null
+  return v === 'markArea' || v === 'markDrawing' || v === 'draw' || v === 'resume' ? v : null
 }
 
 const ACTION_VERBS: Record<BotAction, string> = {
   markArea: 'mark the corners',
   markDrawing: 'mark the corners',
   draw: 'draw',
+  resume: 'resume the drawing',
 }
 
 function sameArea(a: DrawingArea, b: DrawingArea): boolean {
@@ -195,8 +196,9 @@ export default function App() {
     setDrawing(null)
     setAdjusting(false)
     setBackendState(s)
-    // During setup, the workspace offers to render it once setup is done
-    setUiPhase(s.phase === 'Workspace' ? 'DrawingPreview' : (s.phase as UiPhase))
+    // During setup, the workspace offers to render it once setup is done. It also offers to finish a
+    // layer that was interrupted partway, which doesn't need rendering.
+    setUiPhase(s.phase === 'Workspace' && !s.interrupted ? 'DrawingPreview' : (s.phase as UiPhase))
   }
 
   function afterRunAbandoned(s: BackendState) {
@@ -241,8 +243,9 @@ export default function App() {
   function handleLayerFinished(s: BackendState) {
     const layer = drawingLayerRef.current
     drawingLayerRef.current = null
-    if (!layer || !drawing?.runMeta) return
-    if (s.run?.meta.id === drawing.runMeta.id) {
+    if (!layer) return
+    // A resumed layer is drawn from the SD card, so there may be no rendered drawing on this page
+    if (drawing?.runMeta && s.run?.meta.id === drawing.runMeta.id) {
       const next = nextLayer(s.run)
       const nextDrawing = next ? drawing.layers?.find((l) => l.id === next) : undefined
       if (nextDrawing) {
@@ -252,7 +255,7 @@ export default function App() {
     } else if (!s.run) {
       // Mural deletes the run once every layer is drawn
       localRunIdRef.current = null
-      setDrawing({ ...drawing, runMeta: undefined })
+      if (drawing) setDrawing({ ...drawing, runMeta: undefined })
       showAlert('Every layer of the multicolor drawing is drawn.')
     }
   }
@@ -444,10 +447,42 @@ export default function App() {
     enterState(s)
   }
 
-  async function handleAction(action: BotAction) {
-    if (!backendState) return
-    if (!botReady(backendState)) {
-      const homed = backendState.homed === true
+  /** Puts Mural back in the interrupted drawing's area, if it isn't there, then resumes the drawing */
+  async function handleResume() {
+    if (!backendState?.interrupted) return
+    const area = getInterruptedArea(backendState.interrupted)
+    let s = backendState
+    if (s.phase === 'SelectDrawingArea' || !sameArea(getActiveArea(s), area)) {
+      try {
+        s = await setDrawingArea(area)
+      } catch (err) {
+        await showAlert(`Failed to set the drawing area: ${err instanceof Error ? err.message : err}`)
+        return
+      }
+      await handleAreaChosen(s)
+    }
+    await handleAction('resume', s)
+  }
+
+  async function handleDiscardInterrupted() {
+    const confirmed = await showHoldConfirm({
+      title: 'Discard the interrupted drawing?',
+      message: "What's on the wall stays there, but Mural won't be able to finish it.",
+      confirmLabel: 'Discard',
+    })
+    if (!confirmed) return
+    try {
+      setBackendState(await discardInterrupted())
+      if (pendingAction === 'resume') setPendingAction(null)
+    } catch (err) {
+      await showAlert(`Failed to discard the drawing: ${err instanceof Error ? err.message : err}`)
+    }
+  }
+
+  async function handleAction(action: BotAction, state = backendState) {
+    if (!state) return
+    if (!botReady(state)) {
+      const homed = state.homed === true
       const confirmed = await showConfirm(
         homed
           ? `The pen needs to be calibrated before Mural can ${ACTION_VERBS[action]}.`
@@ -463,10 +498,30 @@ export default function App() {
 
     setPendingAction(null)
     if (action === 'draw') {
-      if (drawing) startDraw(backendState, drawing)
+      if (drawing) startDraw(state, drawing)
       return
     }
-    const rect = action === 'markArea' ? getAreaMarkRect(backendState, drawing) : drawing?.bounds
+    if (action === 'resume') {
+      const confirmed = await showHoldConfirm({
+        title: 'Resume the drawing?',
+        message:
+          `Mural will move to where it stopped, at ${state.interrupted?.progress ?? 0}%, and carry on from there. ` +
+          'It may draw over the last few lines again.\n\n' +
+          "Check that the same marker is loaded and the hangers haven't moved.",
+        confirmLabel: 'Resume drawing',
+      })
+      if (!confirmed) return
+      try {
+        const layer = state.interrupted?.layer
+        const s = await resumeDrawing()
+        drawingLayerRef.current = layer ?? null
+        enterState(s)
+      } catch (err) {
+        await showAlert(`Failed to resume the drawing: ${err instanceof Error ? err.message : err}`)
+      }
+      return
+    }
+    const rect = action === 'markArea' ? getAreaMarkRect(state, drawing) : drawing?.bounds
     if (!rect) return
     const what = action === 'markArea' ? 'drawing area' : 'drawing'
     const confirmed = await showHoldConfirm({
@@ -533,6 +588,9 @@ export default function App() {
           onDone={handleAreaChosen}
           onCreate={() => handleEditDrawingArea()}
           onEdit={handleEditDrawingArea}
+          interrupted={backendState?.interrupted}
+          onResume={handleResume}
+          onDiscardInterrupted={handleDiscardInterrupted}
         />
       )
       break
@@ -590,7 +648,8 @@ export default function App() {
           onRender={handleRender}
           onPrepareBot={handleRehome}
           onRecalibratePen={handleRecalibratePen}
-          onAction={handleAction}
+          onAction={(action) => (action === 'resume' ? handleResume() : handleAction(action))}
+          onDiscardInterrupted={handleDiscardInterrupted}
           onDismissPending={() => setPendingAction(null)}
           onSelectLayer={handleSelectLayer}
           onAbandonRun={handleAbandonRun}

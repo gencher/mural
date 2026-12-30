@@ -18,6 +18,7 @@
 #include "phases/phasemanager.h"
 #include "drawingareastore.h"
 #include "runstore.h"
+#include "resumestore.h"
 #include "chunkedupload.h"
 
 AsyncWebServer server(80);
@@ -84,6 +85,7 @@ void setup()
     Serial.println("Initialized SD card");
 
     RunStore::load();
+    ResumeStore::load();
 
     // Consume the flag so any later restart goes back to the normal WiFi flow
     bool hotspotMode = hotspotBootFlag == HOTSPOT_BOOT_MAGIC;
@@ -188,6 +190,16 @@ void setup()
 
     server.on("/run", HTTP_POST, [](AsyncWebServerRequest *request)
               { phaseManager->getCurrentPhase()->run(request); });
+
+    // Carries on with a drawing that was interrupted by a power loss, see ResumeStore
+    server.on("/resumeDrawing", HTTP_POST, [](AsyncWebServerRequest *request)
+              { phaseManager->getCurrentPhase()->resumeDrawing(request); });
+
+    server.on("/discardInterrupted", HTTP_POST, [](AsyncWebServerRequest *request) {
+        if (rejectIfBusy(request)) return;
+        ResumeStore::clear();
+        handleGetState(request);
+    });
 
     server.on("/beginSetup", HTTP_POST, [](AsyncWebServerRequest *request)
               { phaseManager->getCurrentPhase()->beginSetup(request); });

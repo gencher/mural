@@ -14,6 +14,7 @@ class NotSupportedPhase : public Phase {
     void setServo(AsyncWebServerRequest *request);
     void setPenDistance(AsyncWebServerRequest *request);
     void run(AsyncWebServerRequest *request);
+    void resumeDrawing(AsyncWebServerRequest *request);
     void doneWithPhase(AsyncWebServerRequest *request);
     void estepsCalibration(AsyncWebServerRequest *request);
     void beginSetup(AsyncWebServerRequest *request);

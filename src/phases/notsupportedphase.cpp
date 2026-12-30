@@ -35,6 +35,10 @@ void NotSupportedPhase::run(AsyncWebServerRequest *request) {
     handleNotSupported(request);
 }
 
+void NotSupportedPhase::resumeDrawing(AsyncWebServerRequest *request) {
+    handleNotSupported(request);
+}
+
 void NotSupportedPhase::doneWithPhase(AsyncWebServerRequest *request) {
     handleNotSupported(request);
 }

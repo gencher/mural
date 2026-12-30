@@ -66,6 +66,21 @@ export interface BackendState {
   freeKb?: number
   /** The multicolor run in progress, once one of its layers has started drawing */
   run?: RunState
+  /** A drawing that was cut short when Mural lost power and can be resumed */
+  interrupted?: InterruptedDrawing
+}
+
+export interface InterruptedDrawing {
+  /** 0-100 */
+  progress: number
+  /** The drawing area it belongs to, like in BackendState */
+  topDistance: number
+  areaX: number
+  areaY: number
+  areaWidth: number
+  areaMaxHeight: number
+  /** Layer of the multicolor run it draws */
+  layer?: string
 }
 
 /** When Mural stops a drawing by itself to have its pen swapped */
@@ -137,7 +152,7 @@ export type UiPhase =
   | 'ReadyToDraw'
 
 /** Something the user asked the bot to do that has to wait for setup to finish */
-export type BotAction = 'markArea' | 'markDrawing' | 'draw'
+export type BotAction = 'markArea' | 'markDrawing' | 'draw' | 'resume'
 
 /** A rendered drawing the user accepted, in drawing-area coordinates (mm) */
 export interface AcceptedDrawing {

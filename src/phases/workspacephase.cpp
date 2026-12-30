@@ -1,6 +1,7 @@
 #include "workspacephase.h"
 #include "arearequest.h"
 #include "chunkedupload.h"
+#include "resumestore.h"
 #include "runstore.h"
 #include "SD.h"
 
@@ -50,6 +51,7 @@ void WorkspacePhase::handleUpload(AsyncWebServerRequest *request, String filenam
     ChunkedUpload::handle(request, "/commands", index, data, len, final,
         [this](AsyncWebServerRequest *request, size_t totalBytes) {
             manager->setHasCommands(false);
+            ResumeStore::clear();
             if (SD.exists("/commands")) {
                 SD.remove("/commands");
             }
@@ -182,6 +184,65 @@ void WorkspacePhase::markCorners(AsyncWebServerRequest *request) {
     manager->respondWithState(request);
 }
 
+bool WorkspacePhase::beginLayer(AsyncWebServerRequest *request, const String &layer, std::function<void()> &onDone) {
+    if (layer.length() == 0) {
+        return true;
+    }
+    if (!RunStore::hasLayer(layer)) {
+        request->send(409, "text/plain", "The multicolor drawing this layer belongs to is no longer saved on Mural");
+        return false;
+    }
+    // Saved before the drawing starts, so the SD card isn't written to while the runner reads it
+    if (!RunStore::layerStarted(layer)) {
+        request->send(500, "text/plain", "Failed to save the multicolor drawing's progress to the SD card");
+        return false;
+    }
+    onDone = [this, layer]() {
+        RunStore::layerDone(layer);
+        // Every layer has its own marker, so whatever is drawn next needs the pen swapped
+        // and calibrated again. That goes for the last layer too.
+        pen->clearPenDistance();
+    };
+    return true;
+}
+
+void WorkspacePhase::resumeDrawing(AsyncWebServerRequest *request) {
+    if (rejectUnlessReady(request)) {
+        return;
+    }
+    Checkpoint checkpoint;
+    if (!ResumeStore::get(checkpoint)) {
+        request->send(409, "text/plain", "There is no interrupted drawing to resume");
+        return;
+    }
+    // Anywhere else the rest wouldn't line up with what's on the wall
+    constexpr double tolerance = 0.1;   // [mm] the UI sends the area back rounded
+    const DrawingArea area = movement->getDrawingArea();
+    const bool sameHeight = area.hasMaxHeight() ? fabs(area.maxHeight - checkpoint.areaMaxHeight) < tolerance
+                                                : checkpoint.areaMaxHeight <= 0;
+    if (movement->getTopDistance() != checkpoint.topDistance || fabs(area.x - checkpoint.areaX) > tolerance ||
+        fabs(area.y - checkpoint.areaY) > tolerance || fabs(area.width - checkpoint.areaWidth) > tolerance || !sameHeight) {
+        request->send(409, "text/plain", "The interrupted drawing belongs to a different drawing area");
+        return;
+    }
+
+    const String layer = checkpoint.layer;
+    std::function<void()> onDone = nullptr;
+    if (!beginLayer(request, layer, onDone)) {
+        return;
+    }
+    try {
+        runner->resume(checkpoint, onDone);
+    } catch (...) {
+        // The layer stays marked as interrupted, which it still is
+        request->send(500, "text/plain", "Failed to resume: the commands on the SD card could not be read");
+        return;
+    }
+    manager->setHasCommands(true);
+    manager->setPhase(PhaseManager::Drawing);
+    manager->respondWithState(request);
+}
+
 void WorkspacePhase::run(AsyncWebServerRequest *request) {
     if (rejectUnlessReady(request)) {
         return;
@@ -220,25 +281,11 @@ void WorkspacePhase::run(AsyncWebServerRequest *request) {
     // Layer of the multicolor run these commands draw, if any
     const String layer = request->hasParam("layer", true) ? request->getParam("layer", true)->value() : "";
     std::function<void()> onDone = nullptr;
-    if (layer.length() > 0) {
-        if (!RunStore::hasLayer(layer)) {
-            request->send(409, "text/plain", "The multicolor drawing this layer belongs to is no longer saved on Mural");
-            return;
-        }
-        // Saved before the drawing starts, so the SD card isn't written to while the runner reads it
-        if (!RunStore::layerStarted(layer)) {
-            request->send(500, "text/plain", "Failed to save the multicolor drawing's progress to the SD card");
-            return;
-        }
-        onDone = [this, layer]() {
-            RunStore::layerDone(layer);
-            // Every layer has its own marker, so whatever is drawn next needs the pen swapped
-            // and calibrated again. That goes for the last layer too.
-            pen->clearPenDistance();
-        };
+    if (!beginLayer(request, layer, onDone)) {
+        return;
     }
     try {
-        runner->start(motion, park, swapInterval, onDone);
+        runner->start(motion, park, swapInterval, layer, onDone);
     } catch (...) {
         if (layer.length() > 0) {
             RunStore::layerNotStarted(layer);

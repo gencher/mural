@@ -4,6 +4,7 @@
 #include "pen.h"
 #include "display.h"
 #include "SD.h"
+#include "resumestore.h"
 using namespace std;
 
 Runner::Runner(Movement *movement, Pen *pen, Display *display) {
@@ -23,7 +24,7 @@ void Runner::initTaskProvider() {
 
     auto line = openedFile.readStringUntil('\n');
     if (line.charAt(0) == 'd') {
-        totalDistance = line.substring(1, line.length() - 1).toDouble();
+        totalDistance = line.substring(1).toDouble();
     } else {
         Serial.println("Bad file - no distance");
         openedFile.close();
@@ -32,7 +33,7 @@ void Runner::initTaskProvider() {
 
     auto heightLine = openedFile.readStringUntil('\n');
     if (heightLine.charAt(0) == 'h') {
-        drawingHeight = heightLine.substring(1, heightLine.length() - 1).toDouble();
+        drawingHeight = heightLine.substring(1).toDouble();
         auto area = movement->getDrawingArea();
         if (area.hasMaxHeight() && drawingHeight > area.maxHeight + 0.5) {
             Serial.printf("Drawing height %.1f exceeds the area's max height %.1f, it will be clamped\n", drawingHeight, area.maxHeight);
@@ -83,17 +84,108 @@ Movement::Point Runner::getParkCoordinates() {
     return Movement::Point(area.x + area.width * col / 2, area.y + height * row / 2);
 }
 
-void Runner::start(const MotionSettings &motion, ParkPosition park, PenSwapInterval swapInterval, std::function<void()> onDone) {
+void Runner::start(const MotionSettings &motion, ParkPosition park, PenSwapInterval swapInterval, const String &layer,
+                   std::function<void()> onDone) {
     if (!stopped) {
         throw std::invalid_argument("busy");
     }
     this->park = park;
     this->swapInterval = swapInterval;
     initTaskProvider();
+    this->motion = motion;
+    this->layer = layer;
     movement->setMotion(motion);
+    savesCheckpoints = ResumeStore::beginSaving(false);
+    checkpointTimer.reset(millis());
     onDrawingDone = onDone;
     job = Drawing;
     stopped = false;
+}
+
+void Runner::resume(const Checkpoint &checkpoint, std::function<void()> onDone) {
+    if (!stopped) {
+        throw std::invalid_argument("busy");
+    }
+    park = ParkPosition(checkpoint.park);
+    swapInterval.mode = PenSwapInterval::Mode(checkpoint.swapMode);
+    swapInterval.every = checkpoint.swapEvery;
+    initTaskProvider();
+    if (!openedFile.seek(checkpoint.fileOffset)) {
+        openedFile.close();
+        throw std::invalid_argument("bad checkpoint");
+    }
+    motion = checkpoint.motion;
+    layer = checkpoint.layer;
+    movement->setMotion(motion);
+
+    Serial.printf("Resuming at %.1f, %.1f, %.1f of %.1f mm drawn\n", checkpoint.x, checkpoint.y,
+                  checkpoint.distanceSoFar, totalDistance);
+    distanceSoFar = checkpoint.distanceSoFar;
+    if (totalDistance > 0) {
+        progress = constrain(int(distanceSoFar / totalDistance * 100), 0, 100);
+    }
+    // Getting there is the same as returning from a pen swap, and doesn't count as progress either
+    startPosition = targetPosition = Movement::Point(checkpoint.x, checkpoint.y);
+    queueReturn(startPosition, checkpoint.penDown);
+    drawnSinceSwap = carriedDrawn = checkpoint.drawnSinceSwap;
+    carriedTime = checkpoint.swapElapsedMs;
+    swapTimerStart = millis() - carriedTime;
+    display->showDrawing(getProgress());
+
+    savesCheckpoints = ResumeStore::beginSaving(true);
+    checkpointTimer.reset(millis());
+    onDrawingDone = onDone;
+    job = Drawing;
+    stopped = false;
+}
+
+void Runner::queueReturn(Movement::Point position, bool penDown) {
+    swapQueue.clear();
+    swapQueueIx = 0;
+    swapQueue.push_back(new PenTask(true, movement, pen));
+    swapQueue.push_back(new MovementTask(movement, pen, position));
+    if (penDown) {
+        swapQueue.push_back(new PenTask(false, movement, pen));
+    }
+    swapStatus = SwapReturning;
+}
+
+void Runner::captureCheckpoint() {
+    const DrawingArea area = movement->getDrawingArea();
+    const Movement::Point position = movement->getTargetCoordinates();
+    Checkpoint checkpoint;
+    checkpoint.fileSize = openedFile.size();
+    checkpoint.totalDistance = totalDistance;
+    checkpoint.fileOffset = openedFile.position();
+    checkpoint.x = position.x;
+    checkpoint.y = position.y;
+    checkpoint.penDown = pen->isDown();
+    checkpoint.distanceSoFar = distanceSoFar;
+    checkpoint.topDistance = movement->getTopDistance();
+    checkpoint.areaX = area.x;
+    checkpoint.areaY = area.y;
+    checkpoint.areaWidth = area.width;
+    checkpoint.areaMaxHeight = area.maxHeight;
+    checkpoint.motion = motion;
+    checkpoint.park = park;
+    checkpoint.swapMode = swapInterval.mode;
+    checkpoint.swapEvery = swapInterval.every;
+    checkpoint.drawnSinceSwap = drawnSinceSwap;
+    checkpoint.swapElapsedMs = millis() - swapTimerStart;
+    strlcpy(checkpoint.layer, layer.c_str(), sizeof(checkpoint.layer));
+    checkpointTimer.captured(checkpoint, movement->getQueuedLength());
+}
+
+void Runner::updateCheckpoint() {
+    if (job != Drawing || !savesCheckpoints) {
+        return;
+    }
+    const Checkpoint *due = checkpointTimer.getDue(movement->getDrawnLength());
+    // The motors carry on from what's buffered in the meantime
+    if (due && movement->hasTimeToSpare()) {
+        ResumeStore::save(*due);
+        checkpointTimer.saved(millis());
+    }
 }
 
 void Runner::queueMove(double safeX, double safeY) {
@@ -106,6 +198,7 @@ void Runner::startMarks(MarkRect rect, double armLength) {
     }
     movement->setMotion(MotionSettings());
     swapInterval = PenSwapInterval();
+    layer = "";
     resetPenSwap();
 
     const DrawingArea area = movement->getDrawingArea();
@@ -206,9 +299,15 @@ void Runner::finish() {
         display->showAddress();
     }
     onDrawingDone = nullptr;
+    const bool wasDrawing = job == Drawing;
     job = None;
     if (done) {
         done();
+    }
+    if (wasDrawing) {
+        // Last, so that a power loss in between can't make a layer look unfinished
+        ResumeStore::endSaving();
+        ResumeStore::clear();
     }
 }
 
@@ -233,20 +332,15 @@ void Runner::run()
         return;
     }
 
+    updateCheckpoint();
+
     if (swapStatus == SwapWaiting) {
         if (!resumeRequested || movement->isMoving()) {
             return;
         }
         // The pen was moved to test it, and Mural may have been raised or lowered
         Serial.println("Pen swapped, returning to the drawing");
-        swapQueue.clear();
-        swapQueueIx = 0;
-        swapQueue.push_back(new PenTask(true, movement, pen));
-        swapQueue.push_back(new MovementTask(movement, pen, swapReturnPosition));
-        if (swapReturnPenDown) {
-            swapQueue.push_back(new PenTask(false, movement, pen));
-        }
-        swapStatus = SwapReturning;
+        queueReturn(swapReturnPosition, swapReturnPenDown);
         resumeRequested = false;
         display->showDrawing(getProgress());
         return;
@@ -265,6 +359,10 @@ void Runner::run()
         updatePenSwap();
         if (swapStatus == SwapWaiting) {
             return;
+        }
+        if (job == Drawing && savesCheckpoints && swapQueueIx >= swapQueue.size() && openedFile.available() &&
+            checkpointTimer.wantsCapture(millis())) {
+            captureCheckpoint();
         }
         currentTask = getNextTask();
         if (currentTask == NULL) {
@@ -336,6 +434,11 @@ void Runner::updatePenSwap() {
     if (swapStatus == SwapReturning) {
         // Also forgets a swap requested in the meantime
         resetPenSwap();
+        // After resuming an interrupted drawing it's still the same pen
+        drawnSinceSwap = carriedDrawn;
+        swapTimerStart = millis() - carriedTime;
+        carriedDrawn = 0;
+        carriedTime = 0;
         return;
     }
 
@@ -356,6 +459,8 @@ void Runner::updatePenSwap() {
 
     swapReturnPosition = movement->getTargetCoordinates();
     swapReturnPenDown = pen->isDown();
+    // Mural may be switched off while it waits for the new pen
+    captureCheckpoint();
     Serial.printf("Pausing at %.1f, %.1f to swap the pen\n", swapReturnPosition.x, swapReturnPosition.y);
     swapQueue.clear();
     swapQueueIx = 0;

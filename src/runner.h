@@ -8,6 +8,7 @@
 #include "pen.h"
 #include "display.h"
 #include "SD.h"
+#include "checkpoint.h"
 
 // A rectangle in drawing-area coordinates [mm].
 struct MarkRect {
@@ -60,6 +61,7 @@ class Runner {
     Movement::Point targetPosition;
     int progress;
     ParkPosition park = ParkHome;
+    MotionSettings motion;
     // Height of the drawing being drawn, from its commands file [mm]
     double drawingHeight = 0;
     // Tasks run after the file (drawing) or instead of it (marking), in order.
@@ -87,14 +89,32 @@ class Runner {
     // Starts a swap if one is due and Mural may stop here. Called between two tasks.
     void updatePenSwap();
     void resetPenSwap();
+    // Queues the moves back to where the drawing stopped
+    void queueReturn(Movement::Point position, bool penDown);
+    // What the pen had already been through when a resumed drawing was interrupted
+    float carriedDrawn = 0;             // [mm]
+    unsigned long carriedTime = 0;      // [ms]
+    // Layer of the multicolor run being drawn, or empty
+    String layer;
+    // Checkpoints are only saved if the SD card allows it
+    bool savesCheckpoints = false;
+    CheckpointTimer checkpointTimer;
+    // Remembers the current state as the next checkpoint. Called between two tasks from the file.
+    void captureCheckpoint();
+    // Saves the captured checkpoint once the pen got there
+    void updateCheckpoint();
     void queueMove(double safeX, double safeY);
     Movement::Point getParkCoordinates();
     public:
     Runner(Movement *movement, Pen *pen, Display *display);
     // Draws the commands uploaded to the SD card. Throws if the file is missing or malformed.
     // Once the drawing is finished Mural moves to park, then onDone is called from run().
+    // layer: the multicolor run's layer the commands draw, if any.
     void start(const MotionSettings &motion, ParkPosition park = ParkHome, PenSwapInterval swapInterval = PenSwapInterval(),
-               std::function<void()> onDone = nullptr);
+               const String &layer = "", std::function<void()> onDone = nullptr);
+    // Carries on with an interrupted drawing, with the settings it was started with. The drawing area must
+    // be the one from the checkpoint. Throws like start().
+    void resume(const Checkpoint &checkpoint, std::function<void()> onDone = nullptr);
     // Draws an L-shaped mark of armLength mm pointing inwards at each corner of rect,
     // which is in drawing-area coordinates and must already lie inside the area.
     void startMarks(MarkRect rect, double armLength);

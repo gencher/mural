@@ -3,6 +3,7 @@ import { getRunLayerChannels, nextLayer } from '../run'
 import { describeArea, getActiveArea } from '../drawingArea'
 import { Card } from '../components/Card'
 import { Button } from '../components/Button'
+import { InterruptedCard } from '../components/InterruptedCard'
 import { WorkspacePreview } from '../components/WorkspacePreview'
 
 /** Length of each arm of a corner mark (mm) */
@@ -26,12 +27,14 @@ interface Props {
   /** Draw another layer of the multicolor drawing */
   onSelectLayer: (id: string) => void
   onAbandonRun: () => void
+  onDiscardInterrupted: () => void
 }
 
 const ACTION_LABELS: Record<BotAction, string> = {
   markArea: 'Mark area corners',
   markDrawing: 'Mark drawing corners',
   draw: 'Draw',
+  resume: 'Resume drawing',
 }
 
 /** The rectangle "Mark area corners" marks, or null if the area has no bottom yet */
@@ -125,6 +128,7 @@ export function WorkspaceScreen({
   onDismissPending,
   onSelectLayer,
   onAbandonRun,
+  onDiscardInterrupted,
 }: Props) {
   const area = getActiveArea(state)
   const homed = state.homed === true
@@ -140,6 +144,7 @@ export function WorkspaceScreen({
     markArea: areaMarkRect ? null : 'The area has no max height: choose an image first so its height is known',
     markDrawing: canMarkDrawing ? null : 'Choose an image first',
     draw: drawing ? null : 'Choose an image first',
+    resume: state.interrupted ? null : 'There is no interrupted drawing',
   }
   const run = state.run ?? null
 
@@ -157,6 +162,14 @@ export function WorkspaceScreen({
             </Button>
           </div>
         </div>
+      )}
+
+      {state.interrupted && !(pendingAction === 'resume' && botReady) && (
+        <InterruptedCard
+          interrupted={state.interrupted}
+          onResume={() => onAction('resume')}
+          onDiscard={onDiscardInterrupted}
+        />
       )}
 
       {/* Bot status */}

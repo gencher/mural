@@ -1,4 +1,4 @@
-import type { BackendState, DrawingArea, Rect, ParkPosition, PenSwapInterval, RunMeta, RunState } from './types'
+import type { BackendState, DrawingArea, InterruptedDrawing, Rect, ParkPosition, PenSwapInterval, RunMeta, RunState } from './types'
 import { getSafeArea } from './drawingArea'
 import type { MotionSettings } from './motion'
 
@@ -19,6 +19,13 @@ let _mockAreas: DrawingArea[] = [
 // The mock forgets everything on a page reload, which makes a reload act like a Mural restart.
 // The run survives it, like it survives a restart on the SD card.
 const MOCK_RUN_KEY = 'muralMockRun'
+// Reloading the page in the middle of a drawing interrupts it, like a power loss
+const MOCK_INTERRUPTED_KEY = 'muralMockInterrupted'
+
+function saveMockInterrupted(interrupted: InterruptedDrawing | null) {
+  if (interrupted) sessionStorage.setItem(MOCK_INTERRUPTED_KEY, JSON.stringify(interrupted))
+  else sessionStorage.removeItem(MOCK_INTERRUPTED_KEY)
+}
 
 function saveMockRun() {
   if (!_mockRun || !_mockRunSource) {
@@ -41,7 +48,8 @@ async function loadMockRun() {
 
 export async function enableMockMode(state: BackendState) {
   _mockMode = true
-  _mockState = state
+  const interrupted = sessionStorage.getItem(MOCK_INTERRUPTED_KEY)
+  _mockState = interrupted ? { ...state, interrupted: JSON.parse(interrupted) } : state
   await loadMockRun()
 }
 
@@ -102,13 +110,17 @@ function stepMockPenSwap(): boolean {
 }
 
 /** Runs a fake drawing / marking job, then returns to the workspace like the firmware does */
-function startMockJob(job: 'draw' | 'mark', layer?: string, interval?: PenSwapInterval) {
+function startMockJob(job: 'draw' | 'mark', layer?: string, interval?: PenSwapInterval, from = 0) {
   const penSwap = interval && { ...interval, status: 'none' as const, elapsed: 0 }
-  _mockState = { ..._mockState, phase: 'Drawing', busy: true, job, progress: 0, penSwap }
+  _mockState = { ..._mockState, phase: 'Drawing', busy: true, job, progress: from, penSwap, ...(job === 'draw' ? { interrupted: undefined } : {}) }
   const iv = setInterval(() => {
     if (stepMockPenSwap()) return
     const progress = Math.min(100, (_mockState.progress ?? 0) + (job === 'draw' ? 10 : 50))
     _mockState = { ..._mockState, progress }
+    if (job === 'draw') {
+      const { topDistance = 0, areaX = 0, areaY = 0, areaWidth = 0, areaMaxHeight = -1 } = _mockState
+      saveMockInterrupted(progress < 100 ? { progress, topDistance, areaX, areaY, areaWidth, areaMaxHeight, layer } : null)
+    }
     if (progress >= 100) {
       clearInterval(iv)
       if (layer) {
@@ -172,6 +184,17 @@ function mockPost(url: string, body: Record<string, unknown>): Promise<unknown> 
       startMockJob('draw', layer, { mode: (body.penSwap ?? 'off') as PenSwapInterval['mode'], every: Number(body.penSwapEvery ?? 0) })
       return mockDelay(withMockRun(_mockState))
     }
+    case '/resumeDrawing': {
+      if (!s.interrupted) return Promise.reject(new Error('There is no interrupted drawing to resume'))
+      const { layer, progress } = s.interrupted
+      if (layer && _mockRun) _mockRun = { ..._mockRun, current: layer, resumed: true }
+      startMockJob('draw', layer, { mode: 'off', every: 0 }, progress)
+      return mockDelay(withMockRun(_mockState))
+    }
+    case '/discardInterrupted':
+      saveMockInterrupted(null)
+      _mockState = { ...s, interrupted: undefined }
+      return mockDelay(_mockState)
     case '/startRun':
       if (!_mockRunSource) return Promise.reject(new Error('Upload the image first'))
       _mockRun = { meta: JSON.parse(String(body.meta)), layers: String(body.layers).split(','), done: [], current: null, resumed: true }
@@ -344,6 +367,13 @@ export const run = (
     ...(layer ? { layer } : {}),
   })
 
+/** Carries on with the drawing that was interrupted by a power loss, with the settings it had. Needs the bot
+ *  homed, the pen calibrated and the interrupted drawing's area in use. */
+export const resumeDrawing = (): Promise<BackendState> => post('/resumeDrawing')
+
+/** Forgets the interrupted drawing */
+export const discardInterrupted = (): Promise<BackendState> => post('/discardInterrupted')
+
 /** Stops the drawing for a pen swap as soon as the current move ends */
 export const swapPen = (): Promise<BackendState> => post('/swapPen')
 
@@ -478,7 +508,8 @@ export async function uploadCommands(
 ): Promise<BackendState> {
   if (_mockMode) {
     _mockUploadedBlob = blob
-    await mockUpload(onUploadProgress, () => { _mockState = { ..._mockState, hasCommands: true } })
+    saveMockInterrupted(null)
+    await mockUpload(onUploadProgress, () => { _mockState = { ..._mockState, hasCommands: true, interrupted: undefined } })
     return withMockRun(_mockState)
   }
   const response = await uploadChunked('/uploadCommands', blob, onUploadProgress)

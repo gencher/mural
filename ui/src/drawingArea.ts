@@ -1,4 +1,4 @@
-import type { BackendState, DrawingArea } from './types'
+import type { BackendState, DrawingArea, InterruptedDrawing } from './types'
 
 /** Default margins, mirrored from movement.h; the backend reports the real ones in BackendState. */
 export const DEFAULT_SAFE_X_FRACTION = 0.2
@@ -37,6 +37,11 @@ export function getActiveArea(state: BackendState): DrawingArea {
     width: state.areaWidth && state.areaWidth > 0 ? state.areaWidth : safeWidth,
     maxHeight: state.areaMaxHeight && state.areaMaxHeight > 0 ? state.areaMaxHeight : null,
   }
+}
+
+/** The drawing area an interrupted drawing belongs to. */
+export function getInterruptedArea({ topDistance, areaX, areaY, areaWidth, areaMaxHeight }: InterruptedDrawing): DrawingArea {
+  return { topDistance, x: areaX, y: areaY, width: areaWidth, maxHeight: areaMaxHeight > 0 ? areaMaxHeight : null }
 }
 
 /** Returns a user-facing problem with the area, or null if it's valid. */
